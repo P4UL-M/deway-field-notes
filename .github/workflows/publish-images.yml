@@ -139,4 +139,49 @@ jobs:
             digest="$(docker image inspect "$image" --format '{{index .RepoDigests 0}}')"
             echo "$component: $digest" >> "$GITHUB_STEP_SUMMARY"
           done
+      - name: Verify registry digests, tested image identities and package privacy
+        if: github.event_name == 'workflow_dispatch' && inputs.publish
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          python3 - <<'PYTHON'
+          import json, os, subprocess, time, urllib.request
+          images = []
+          for component in ('astro', 'payload'):
+              package = 'deway-blog-' + component
+              tag = 'ghcr.io/p4ul-m/' + package + ':sha-' + os.environ['SOURCE_SHA']
+              expected = json.loads(subprocess.check_output(['docker', 'image', 'inspect', 'ci-' + component + ':tested']))[0]
+              digest = json.loads(subprocess.check_output(['docker', 'image', 'inspect', tag]))[0]['RepoDigests'][0]
+              subprocess.run(['docker', 'pull', digest], check=True)
+              actual = json.loads(subprocess.check_output(['docker', 'image', 'inspect', digest]))[0]
+              assert actual['Id'] == expected['Id'], 'Registry image differs from tested image'
+              assert actual['Architecture'] == 'amd64'
+              assert actual['Config']['Labels']['org.opencontainers.image.revision'] == os.environ['SOURCE_SHA']
+              request = urllib.request.Request('https://api.github.com/users/P4UL-M/packages/container/' + package,
+                  headers={'Authorization': 'Bearer ' + os.environ['GH_TOKEN'], 'Accept': 'application/vnd.github+json'})
+              for attempt in range(10):
+                  try:
+                      with urllib.request.urlopen(request) as response:
+                          metadata = json.load(response)
+                      break
+                  except urllib.error.HTTPError as error:
+                      if error.code != 404 or attempt == 9:
+                          raise
+                      time.sleep(2)
+              assert metadata['visibility'] == 'private', 'Package must remain private'
+              images.append({'component': component, 'tag': tag, 'digest_reference': digest,
+                  'image_id': actual['Id'], 'tested_image_id': expected['Id'],
+                  'source_sha': os.environ['SOURCE_SHA'], 'architecture': actual['Architecture'],
+                  'visibility': metadata['visibility']})
+          with open('image-publication.json', 'w') as stream:
+              json.dump({'source_sha': os.environ['SOURCE_SHA'], 'images': images}, stream, indent=2)
+          PYTHON
+      - name: Retain the verified publication record
+        if: github.event_name == 'workflow_dispatch' && inputs.publish
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: blog-image-publication
+          path: image-publication.json
+          retention-days: 7
+          if-no-files-found: error
       # No SSH credentials, production data, deployment, initializer or mutable latest tag.
