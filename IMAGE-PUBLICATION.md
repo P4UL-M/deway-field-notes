@@ -1,0 +1,25 @@
+# Worker image publication
+
+`Publish tested blog images` builds the existing Astro Dockerfile and the Payload
+`runner` target on a hosted Linux amd64 worker. It starts both images against a
+disposable PostgreSQL database and checks the public posts API and frontend before
+publishing those exact tested images, without rebuilding.
+
+Use a full application commit SHA with the manual workflow. `publish=false` only
+builds and tests; `publish=true` publishes:
+
+- `ghcr.io/p4ul-m/deway-blog-astro:sha-<full commit>`
+- `ghcr.io/p4ul-m/deway-blog-payload:sha-<full commit>`
+
+New GHCR packages are private by default. Keep them private and configure a
+read-only package credential on the destination during a separately authorized
+installation. Record the resulting registry digests in infrastructure after
+verification. No `latest` tag is changed. The `initializer` is deliberately not
+published or run: it is a separate one-shot schema operation.
+
+No production `.env`, secrets, volumes or media are transferred to the worker.
+The workflow never connects to or deploys Watson. The source parity audit of
+17 December 2026 found production at `f51ffe20778496c874009f8f39d5698197c72072`,
+identical to GitHub main, with only `compose.yaml` modified outside both build
+contexts. This proves the source comparison, not byte-for-byte identity with
+old locally built images or restoration of application data.

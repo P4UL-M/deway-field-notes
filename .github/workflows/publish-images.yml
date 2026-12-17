@@ -1,0 +1,142 @@
+name: Publish tested blog images
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/publish-images.yml'
+      - 'astro-site/**'
+      - 'payload-cms/**'
+  workflow_dispatch:
+    inputs:
+      source_sha:
+        description: 'Full Git commit of the application source to build'
+        type: string
+        required: true
+        default: f51ffe20778496c874009f8f39d5698197c72072
+      publish:
+        description: 'Publish the tested images to GHCR (does not deploy Watson)'
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: blog-images-${{ github.ref }}-${{ inputs.source_sha || github.sha }}
+  cancel-in-progress: false
+
+jobs:
+  build-test-publish:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    permissions:
+      contents: read
+      packages: write
+    env:
+      SOURCE_SHA: ${{ inputs.source_sha || github.event.pull_request.head.sha || github.sha }}
+    steps:
+      - name: Require an exact application revision
+        run: |
+          [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]] || exit 1
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ env.SOURCE_SHA }}
+          persist-credentials: false
+      - name: Verify the selected source
+        run: test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+      - name: Build Astro without publishing
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        with:
+          context: astro-site
+          load: true
+          push: false
+          platforms: linux/amd64
+          tags: ci-astro:tested
+          labels: |
+            org.opencontainers.image.source=https://github.com/P4UL-M/deway-field-notes
+            org.opencontainers.image.revision=${{ env.SOURCE_SHA }}
+          cache-from: type=gha,scope=blog-astro-amd64
+          cache-to: type=gha,mode=max,scope=blog-astro-amd64
+      - name: Build the production Payload target without publishing
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        with:
+          context: payload-cms
+          target: runner
+          load: true
+          push: false
+          platforms: linux/amd64
+          tags: ci-payload:tested
+          labels: |
+            org.opencontainers.image.source=https://github.com/P4UL-M/deway-field-notes
+            org.opencontainers.image.revision=${{ env.SOURCE_SHA }}
+          cache-from: type=gha,scope=blog-payload-amd64
+          cache-to: type=gha,mode=max,scope=blog-payload-amd64
+      - name: Test the actual images with an isolated disposable database
+        run: |
+          set -euo pipefail
+          network="blog-ci-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          cleanup() {
+            docker rm -fv ci-astro ci-payload ci-postgres >/dev/null 2>&1 || true
+            docker network rm "$network" >/dev/null 2>&1 || true
+          }
+          trap cleanup EXIT
+          for image in ci-astro:tested ci-payload:tested; do
+            test "$(docker image inspect "$image" --format '{{.Architecture}}')" = amd64
+            test "$(docker image inspect "$image" --format '{{index .Config.Labels "org.opencontainers.image.revision"}}')" = "$SOURCE_SHA"
+            docker run --rm --entrypoint node "$image" --version
+          done
+          docker network create "$network"
+          # Disposable CI credentials only; never use production secrets or data.
+          docker run -d --name ci-postgres --network "$network" --network-alias postgres \
+            -e POSTGRES_DB=payload -e POSTGRES_USER=payload -e POSTGRES_PASSWORD=ci-only-password \
+            postgres:16-alpine
+          for attempt in $(seq 1 60); do
+            if docker exec ci-postgres pg_isready -U payload -d payload; then break; fi
+            sleep 2
+          done
+          docker exec ci-postgres pg_isready -U payload -d payload
+          docker run -d --name ci-payload --network "$network" --network-alias payload \
+            -p 127.0.0.1:13000:3000 \
+            -e DATABASE_URL=postgresql://payload:ci-only-password@postgres:5432/payload \
+            -e PAYLOAD_SECRET=ci-only-payload-build-test-secret \
+            -e FRONTEND_URL=http://127.0.0.1:14321 \
+            -e PAYLOAD_PUBLIC_SERVER_URL=http://127.0.0.1:13000 \
+            -e MEDIA_DIR=/app/media ci-payload:tested
+          for attempt in $(seq 1 90); do
+            if curl --fail --silent 'http://127.0.0.1:13000/api/posts?limit=1' > /tmp/ci-posts.json; then break; fi
+            if [ "$attempt" = 90 ]; then docker logs --tail 100 ci-payload; exit 1; fi
+            sleep 2
+          done
+          python3 -c 'import json; d=json.load(open("/tmp/ci-posts.json")); assert isinstance(d["docs"], list)'
+          docker run -d --name ci-astro --network "$network" \
+            -p 127.0.0.1:14321:4321 \
+            -e PAYLOAD_URL=http://payload:3000 \
+            -e PUBLIC_PAYLOAD_URL=http://127.0.0.1:13000 \
+            -e PUBLIC_SITE_URL=http://127.0.0.1:14321 \
+            -e ALLOW_DEMO_CONTENT=false ci-astro:tested
+          for attempt in $(seq 1 30); do
+            if curl --fail --silent http://127.0.0.1:14321/ > /tmp/ci-home.html; then break; fi
+            if [ "$attempt" = 30 ]; then docker logs --tail 100 ci-astro; exit 1; fi
+            sleep 2
+          done
+          test -s /tmp/ci-home.html
+      - name: Log in to GHCR only after the images pass
+        if: github.event_name == 'workflow_dispatch' && inputs.publish
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Publish the tested images without rebuilding
+        if: github.event_name == 'workflow_dispatch' && inputs.publish
+        run: |
+          set -euo pipefail
+          for component in astro payload; do
+            image="ghcr.io/p4ul-m/deway-blog-$component:sha-$SOURCE_SHA"
+            docker tag "ci-$component:tested" "$image"
+            docker push "$image"
+            digest="$(docker image inspect "$image" --format '{{index .RepoDigests 0}}')"
+            echo "$component: $digest" >> "$GITHUB_STEP_SUMMARY"
+          done
+      # No SSH credentials, production data, deployment, initializer or mutable latest tag.
