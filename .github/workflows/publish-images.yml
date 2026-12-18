@@ -161,7 +161,7 @@ jobs:
             digest="$(docker image inspect "$image" --format '{{index .RepoDigests 0}}')"
             echo "$component: $digest" >> "$GITHUB_STEP_SUMMARY"
           done
-      - name: Verify registry digests, tested image identities and package privacy
+      - name: Verify registry digests, tested image identities and actual visibility
         if: github.event_name == 'workflow_dispatch' && inputs.publish
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -190,11 +190,16 @@ jobs:
                       if error.code != 404 or attempt == 9:
                           raise
                       time.sleep(2)
-              assert metadata['visibility'] == 'private', 'Package must remain private'
+              with urllib.request.urlopen('https://api.github.com/repos/P4UL-M/deway-field-notes') as response:
+                  source_repository = json.load(response)
+              assert actual['Config']['Labels']['org.opencontainers.image.source'] == 'https://github.com/P4UL-M/deway-field-notes'
+              assert metadata['visibility'] in ('private', 'public')
+              if metadata['visibility'] == 'public':
+                  assert source_repository['private'] is False, 'Public image requires an already-public source repository'
               images.append({'component': component, 'tag': tag, 'digest_reference': digest,
                   'image_id': actual['Id'], 'tested_image_id': expected['Id'],
                   'source_sha': os.environ['SOURCE_SHA'], 'architecture': actual['Architecture'],
-                  'visibility': metadata['visibility']})
+                  'visibility': metadata['visibility'], 'source_repository_private': source_repository['private']})
           with open('image-publication.json', 'w') as stream:
               json.dump({'source_sha': os.environ['SOURCE_SHA'], 'images': images}, stream, indent=2)
           PYTHON

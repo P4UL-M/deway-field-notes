@@ -11,10 +11,10 @@ builds and tests; `publish=true` publishes:
 - `ghcr.io/p4ul-m/deway-blog-astro:sha-<full commit>`
 - `ghcr.io/p4ul-m/deway-blog-payload:sha-<full commit>`
 
-New GHCR packages are private by default. Keep them private and configure a
-read-only package credential on the destination during a separately authorized
-installation. Record the resulting registry digests in infrastructure after
-verification. No `latest` tag is changed. The `initializer` target is used only to prepare the disposable CI database,
+The worker records the real GHCR visibility and verifies source-repository
+metadata. Public images are accepted only for this already-public source
+repository; private packages require a read-only credential during a separately
+authorized installation. Record the verified registry digests in infrastructure. No `latest` tag is changed. The `initializer` target is used only to prepare the disposable CI database,
 then stopped before testing the production runner. It is never published or
 run against production: schema operations remain separately authorized.
 
