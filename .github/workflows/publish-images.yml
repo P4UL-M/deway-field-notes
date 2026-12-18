@@ -195,7 +195,7 @@ jobs:
               assert actual['Config']['Labels']['org.opencontainers.image.source'] == 'https://github.com/P4UL-M/deway-field-notes'
               assert metadata['visibility'] in ('private', 'public')
               if metadata['visibility'] == 'public':
-                  assert source_repository['private'] is False, 'Public image requires an already-public source repository' 
+                  assert source_repository['private'] is False, 'Public image requires an already-public source repository'
               images.append({'component': component, 'tag': tag, 'digest_reference': digest,
                   'image_id': actual['Id'], 'tested_image_id': expected['Id'],
                   'source_sha': os.environ['SOURCE_SHA'], 'architecture': actual['Architecture'],
