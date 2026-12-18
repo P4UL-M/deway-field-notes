@@ -14,8 +14,9 @@ builds and tests; `publish=true` publishes:
 New GHCR packages are private by default. Keep them private and configure a
 read-only package credential on the destination during a separately authorized
 installation. Record the resulting registry digests in infrastructure after
-verification. No `latest` tag is changed. The `initializer` is deliberately not
-published or run: it is a separate one-shot schema operation.
+verification. No `latest` tag is changed. The `initializer` target is used only to prepare the disposable CI database,
+then stopped before testing the production runner. It is never published or
+run against production: schema operations remain separately authorized.
 
 No production `.env`, secrets, volumes or media are transferred to the worker.
 The workflow never connects to or deploys Watson. The source parity audit of

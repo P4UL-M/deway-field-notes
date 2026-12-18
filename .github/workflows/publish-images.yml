@@ -72,12 +72,22 @@ jobs:
             org.opencontainers.image.revision=${{ env.SOURCE_SHA }}
           cache-from: type=gha,scope=blog-payload-amd64
           cache-to: type=gha,mode=max,scope=blog-payload-amd64
+      - name: Build the schema initializer for the disposable CI database only
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        with:
+          context: payload-cms
+          target: initializer
+          load: true
+          push: false
+          platforms: linux/amd64
+          tags: ci-initializer:fixture
+          cache-from: type=gha,scope=blog-payload-amd64
       - name: Test the actual images with an isolated disposable database
         run: |
           set -euo pipefail
           network="blog-ci-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
           cleanup() {
-            docker rm -fv ci-astro ci-payload ci-postgres >/dev/null 2>&1 || true
+            docker rm -fv ci-astro ci-payload ci-initializer ci-postgres >/dev/null 2>&1 || true
             docker network rm "$network" >/dev/null 2>&1 || true
           }
           trap cleanup EXIT
@@ -96,6 +106,18 @@ jobs:
             sleep 2
           done
           docker exec ci-postgres pg_isready -U payload -d payload
+          # Populate only the disposable worker database using the source's dev initializer.
+          docker run -d --name ci-initializer --network "$network" \
+            -p 127.0.0.1:13001:3000 \
+            -e DATABASE_URL=postgresql://payload:ci-only-password@postgres:5432/payload \
+            -e PAYLOAD_SECRET=ci-only-payload-build-test-secret \
+            ci-initializer:fixture
+          for attempt in $(seq 1 120); do
+            if curl --fail --silent 'http://127.0.0.1:13001/api/posts?limit=1' > /tmp/ci-init-posts.json; then break; fi
+            if [ "$attempt" = 120 ]; then docker logs --tail 100 ci-initializer; exit 1; fi
+            sleep 2
+          done
+          docker rm -fv ci-initializer
           docker run -d --name ci-payload --network "$network" --network-alias payload \
             -p 127.0.0.1:13000:3000 \
             -e DATABASE_URL=postgresql://payload:ci-only-password@postgres:5432/payload \
@@ -184,4 +206,5 @@ jobs:
           path: image-publication.json
           retention-days: 7
           if-no-files-found: error
-      # No SSH credentials, production data, deployment, initializer or mutable latest tag.
+      # No SSH credentials, production data, deployment or mutable latest tag.
+      # The schema initializer runs only against the disposable worker DB and is never published.
